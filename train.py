@@ -58,7 +58,7 @@ def main(argv=None):
         if (g + 1) % args.every == 0 or g + 1 == args.generations:
             score, landed = check(pilot, eng, wind=args.wind)
             print('generation %5d  crowd %6.1f  pilot %6.1f  lands %3d%%  (%.0fs)' % (
-                g + 1, float(np.mean([s for s, _ in seen])), score, round(landed * 100), time.time() - t0))
+                g + 1, float(np.mean([s for s, _ in seen])), score, round(landed * 100), time.time() - t0), flush=True)
             seen = []
             extra = {'generation': g + 1, 'best': max(best, landed), 'backend': args.backend, 'wind': args.wind}
             pilot.save(last, extra)
