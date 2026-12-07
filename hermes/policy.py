@@ -68,17 +68,17 @@ class Pilot:
 
 # ── all in int8, on Hyperion by itself ──────────────────────────────────────────────────────────────
 
-def export(pilot, eng, seed=99, n=256):
+def export(pilot, eng, seed=99, n=256, skill='lander'):
     """The pilot as whole numbers for Hyperion: int8 weights, how to turn what it sees into int8, and the
     shift after each layer (Hyperion's READ does ReLU, then rounds and shifts back into int8). The sizes
     of things are measured by flying n landers with the ordinary pilot first."""
-    from .lander import fly
+    from .skills import run
     seen = []
 
     def watch(obs, env):
         seen.append(obs)
         return pilot.act(eng, obs)
-    fly(watch, n=n, seed=seed)
+    run(skill, watch, n=n, seed=seed)
     obs = np.concatenate(seen)
     big = np.maximum(np.percentile(np.abs(obs), 99.9, axis=0), 1e-3)
     in_scale = big / 127.0                                   # what one step of int8 is worth, for each thing it sees

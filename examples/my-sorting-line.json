@@ -1,0 +1,5 @@
+{
+  "damaged_rate": 0.03,
+  "fragile_rate": 0.25,
+  "no_label_rate": [0.02, 0.06]
+}

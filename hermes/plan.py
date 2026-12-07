@@ -7,20 +7,17 @@ import numpy as np
 
 
 def plan_act(pilot, eng, env, ahead=60):
-    """The best of the 4 moves for every lander in env, by flying each one `ahead` steps into the future."""
-    n = env.n
-    future = env.copy()
-    # 4 copies of every lander: row i*4 + a tries move a first
-    for k in ('s', 'done', 'fuel', 'score', 'landed'):
-        setattr(future, k, np.repeat(getattr(env, k), 4, axis=0))
-    future.gusts = np.repeat(env.gusts, 4, axis=1)
-    future.n = n * 4
-    future.step(np.tile(np.arange(4), n))
-    for _ in range(ahead):
-        if future.done.all():
-            break
-        future.step(pilot.act(eng, future.observe()))
-    # how it went: the score each future got (a landing's 100, or a crash), and for any still flying, what
-    # they've lost so far for falling too fast, drifting and leaning (the lander takes a little off for those every step)
-    value = future.score - 0.04 * future.fuel
-    return np.argmax(value.reshape(n, 4), 1)
+    """The best move for every copy in env (any skill), by trying each move and flying `ahead` steps into the
+    future with the pilot. The world is copied whole (its own dice too), so the futures are what would happen."""
+    import copy
+    A = pilot.sizes[-1]
+    value = np.full((env.n, A), -np.inf)
+    for a in range(A):
+        future = copy.deepcopy(env)
+        future.step(np.full(env.n, a))
+        for _ in range(ahead):
+            if future.done.all():
+                break
+            future.step(pilot.act(eng, future.observe()))
+        value[:, a] = future.result() - (0.04 * future.fuel if hasattr(future, 'fuel') and np.ndim(future.fuel) else 0)
+    return np.argmax(value, 1)
