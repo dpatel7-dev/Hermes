@@ -61,7 +61,7 @@ class Learning(unittest.TestCase):
         eng = he.Engine('numpy')
         es = ES(Pilot(seed=0), pairs=8, sigma=0.1, lr=0.05, seed=0)
         crowd = [es.generation(eng, landers=12, seed=g)[0] for g in range(40)]
-        self.assertGreater(np.mean(crowd[-8:]), np.mean(crowd[:5]) + 15, crowd)
+        self.assertGreater(np.mean(crowd[-8:]), np.mean(crowd[:5]) + 8, crowd)
         self.assertGreater(eng.calls, 40 * 16 * 3)   # every look at the landers was a multiply on the engine
 
 

@@ -1,29 +1,43 @@
 # Hermes
 
-Hermes is Hyperion's model for **fast decisions**: a pilot that lands a little spaceship on a pad. Every
-step it looks at where the lander is and how it's moving, and picks one of four things: nothing, the main
-engine, turn left, or turn right. A good landing is on the pad, slow, and upright.
+Hermes is Hyperion's model for **quick decisions in real life**: the same small choice made again and again,
+every few seconds or every few minutes, where an ordinary rule does all right and something that has
+learned does better. Each job is a **skill**:
 
-It's written to **train on Hyperion**. The pilot is three matrix multiplies with ReLU between them, and
-it learns by **evolution strategies**: each generation, a crowd of slightly different pilots fly the
-same landers, and the pilot moves towards the ones that did best. That needs no backpropagation, only the
-pilot looking at landers, which is exactly Hyperion's job (one multiply per layer for a whole batch of landers).
+| Skill | What Hermes decides | How often | The ordinary rule it has to beat |
+|---|---|---|---|
+| `home` | heating and cooling: off, heat or cool, low or high | every 5 minutes | a thermostat: 20-24 °C when someone's home, 16-28 °C when not |
+| `battery` | a home battery with solar panels: hold, store the sun, charge from the grid, power the house, sell | every 15 minutes | store spare sun, use the battery when the house needs more than the sun gives |
+| `robot` | a robot (or drone) crossing a busy room, round a table, to its goal: stop or one of 8 directions | 10 times a second | straight at the goal |
+| `sorting` | a sorting line: each parcel to bin A, B, chute C, reject it, or a person | every parcel | trust the label; reject if the dent sensor says so |
+| `lander` | landing a little spaceship on a pad (Hermes's first skill) | 20 times a second | a hand-tuned controller |
 
-When it's trained, the whole pilot can run **on Hyperion by itself**: int8 weights, and Hyperion's own
-ReLU and rounding between the layers (`fly.py --chip`).
+Every skill has a **safety shield**: plain rules, written as code, that always win over Hermes. It can't let a
+home freeze or bake, run the battery below its backup reserve, drive closer than 0.75 m to a person, or send
+anything fragile down the chute. The shield counts every time it had to step in.
 
-## Where the multiplies happen
+## How Hermes is different
 
-| `--backend` | What does the multiplies | Speed |
+- **It starts as the ordinary rule.** A new pilot first copies the rule (a few seconds of ordinary training on
+  your computer), so it's as good as the rule on day one, and learning only has to find where to do better.
+- **It's scored in real life's units**: dollars and uncomfortable degree-hours for a home, the bill and what's
+  left for the morning for a battery, % reached and % bumped for a robot, parcels handled right and damaged
+  parcels sent on for a sorting line. You can see exactly what you'd gain.
+- **Safety is rules, not learning.** The shield isn't learned, so it can't be learned away.
+- **It runs entirely on Hyperion, in int8**: three multiplies with Hyperion's own ReLU and rounding between
+  them, with no floats and no operating system (`fly.py --chip`).
+- **It keeps learning on your desk.** It learns with forward passes only (evolution strategies), which is exactly
+  what Hyperion does, so it can carry on learning on the Arty, in worlds made like your own home, your own
+  battery, your own line (`--like`). Your settings never leave your desk.
+
+On worlds they never trained on (128 of each), after a short run on this computer:
+
+| Skill | The ordinary rule | Hermes |
 |---|---|---|
-| `numpy` (the default) | Hyperion's maths on this computer: int8 in, int32 out, **exactly** what the chip gives | fast |
-| `fake` | the real command stream, answered by the pretend board in `hyperion-hardware/host` | slow |
-| `board` | the real Arty A7-100T, over USB | the USB link is the slow part |
-| `float` | no Hyperion: ordinary float maths, to compare against | fast |
-
-`numpy`, `fake` and `board` give the same numbers bit for bit (the tests check it), so a run can start
-on one and carry on on another with `--resume`. At the end of every run it says how long the same
-multiplies would take on the Arty.
+| `home` | $2.92 a day, 5.8 uncomfortable degree-hours | $2.40 a day (18% less), 5.3 degree-hours |
+| `sorting` | 76% handled right, 3.9 damaged parcels sent on per 200 | 78% right, 1.2 damaged sent on (70% fewer) |
+| `robot` | reaches the goal 18% of the time (stuck behind the table) | reaches it 74% of the time (after 50 generations), touching nobody in 97% |
+| `battery` | score -1.0 (empties the battery by night) | score -0.7 (keeps some for the morning) |
 
 ## Step by step
 
@@ -33,67 +47,80 @@ You need Python 3.9 or newer, and numpy.
    ```
    git clone https://github.com/dpatel7-dev/Hermes
    cd Hermes
-   ```
-2. **Get numpy**, once:
-   ```
    python3 -m pip install numpy
    ```
    (On Windows, type `py` instead of `python3`, here and below.)
-3. **Check it works** (the tests, about 10 seconds):
+2. **Check it works** (the tests, about a minute):
    ```
    python3 -m unittest discover -s tests -v
    ```
-   Every line should end in `ok`. The one that says `skipped` is the pretend board: step 7 turns it on.
-4. **Train it**, with Hyperion's maths on this computer:
+   Every line should end in `ok`. One says `skipped`: that's the pretend board (step 8).
+3. **Train a skill**, with Hyperion's maths on this computer:
    ```
-   python3 train.py
+   python3 train.py --skill home
    ```
-   Every 50 generations it prints the crowd's average score, the pilot's score, and how many of 128 new
-   landers it landed. It usually lands every one of them after 200 to 300 generations (a few minutes).
-   It saves to `runs/hermes/` as it goes. Stop it with Ctrl+C; carry on with `python3 train.py --resume`.
-5. **Watch it fly:**
+   First it copies the ordinary rule (`agrees on 96% of moves`), then every 25 generations it prints the
+   pilot's score next to the rule's, in dollars and degrees. Stop it with Ctrl+C; carry on with
+   `python3 train.py --skill home --resume`. It saves to `runs/hermes/home.npz`. The others: `--skill battery`,
+   `--skill robot`, `--skill sorting`, `--skill lander`.
+4. **See how it does**, against the rule, on worlds it never saw:
    ```
-   python3 fly.py
-   python3 fly.py --draw landings.svg
+   python3 fly.py --skill home
+   python3 fly.py --skill robot --ahead 20
    ```
-   Open `landings.svg` in a browser: each line is a lander's path, green if it landed.
-6. **Harder: wind.** Train with gusts (`python3 train.py --wind 0.3`), or let it think ahead:
+   `--ahead 20` makes it think 20 steps ahead before every move (slower; never worse).
+5. **Make it like yours.** Copy `examples/my-home.json` and put in your own numbers (how fast your home cools,
+   when you leave and get back, your peak price; `[low, high]` means "somewhere in between"). Then:
    ```
-   python3 fly.py --wind 0.8
-   python3 fly.py --wind 0.8 --ahead 60
+   python3 fly.py --skill home --like my-home.json
+   python3 train.py --skill home --resume --like my-home.json --generations 700
    ```
-   Thinking ahead tries all four moves before every step and plays each one forward with the pilot, so
-   it's never worse than the pilot alone, and it saves landings the pilot would lose.
-7. **The pretend board.** Put `hyperion-hardware` next to this folder:
+   There's `examples/my-battery.json` and `examples/my-sorting-line.json` too.
+6. **Use it for real.** For a home or a battery, `hermes/live.py` turns today's readings into a decision (and
+   why), for Home Assistant or a little script:
+   ```python
+   from hermes.live import Home
+   home = Home('runs/hermes/home.npz')
+   print(home.decide(inside=19.2, outside=3.0, someone_home=True, minutes_until_home=0,
+                     price=0.13, price_soon=0.36, hour=17.5))
    ```
-   cd ..
-   git clone https://github.com/dpatel7-dev/hyperion-hardware
-   cd Hermes
-   python3 train.py --backend fake --generations 2 --every 1 --out runs/fake
+   It says what to do, whether the shield changed it, and the scores of every choice.
+7. **All on Hyperion, in int8.**
    ```
-8. **All on Hyperion, in int8.** This makes the int8 pilot and flies with nothing but Hyperion's maths:
+   python3 fly.py --skill home --chip
+   python3 fly.py --skill home --chip --backend board
+   python3 fly.py --skill home --export home-int8.json
    ```
-   python3 fly.py --chip
-   python3 fly.py --chip --backend board
-   python3 fly.py --export hermes-int8.json
+8. **The pretend board and the real one.** Put `hyperion-hardware` next to this folder, then
+   `--backend fake` (the pretend board) or `--backend board` (the Arty, over USB) work for any command here.
+9. **Train the base somewhere faster, then specialise on the Arty.** `hyperion-model-training` trains every
+   skill on a faster computer (a mini PC or a RunPod CPU pod) and gives you `hermes-home.npz`. Put it in
+   `runs/hermes/` and carry on, on the Arty, in homes like yours:
    ```
-   `hermes-int8.json` is the int8 pilot: its weights, and the shift after each layer.
+   python3 train.py --skill home --resume --backend board --like my-home.json --pairs 8 --worlds 8 --generations 700
+   ```
 
-## Options
+## Where the multiplies happen
 
-`python3 train.py --help` lists them all. The useful ones:
+| `--backend` | What does the multiplies |
+|---|---|
+| `numpy` (the default) | Hyperion's maths on this computer: int8 in, int32 out, **exactly** what the chip gives |
+| `fake` | the real command stream, answered by the pretend board in `hyperion-hardware/host` |
+| `board` | the real Arty A7-100T, over USB |
+| `float` | no Hyperion: ordinary float maths, to compare against |
 
-- `--generations 2000`: how long
-- `--pairs 16 --landers 24`: how big the crowd is, and how many landers each one flies
-- `--sigma 0.1 --lr 0.03`: how far the crowd is spread, and how far the pilot moves each generation
-- `--wind 0.3`: gusts
+`numpy`, `fake` and `board` give the same numbers bit for bit, so a run can start on one and carry on on
+another with `--resume`. Every run ends by saying how long the same multiplies would take on the Arty.
 
 ## The files
 
-- `hyperion_engine.py`: where the multiplies go (the same file is in Kepler and Orion)
-- `hermes/lander.py`: the lander, many at once
+- `hermes/skills.py`: the worlds (home, battery, robot, sorting, lander), their shields and their rules
+- `hermes/imitate.py`: copying the rule first
+- `hermes/es.py`: evolution strategies (learning with forward passes only)
 - `hermes/policy.py`: the pilot, and its int8 version for Hyperion
-- `hermes/es.py`: evolution strategies
 - `hermes/plan.py`: thinking ahead
-- `train.py`, `fly.py`: training it, and watching it
-- `tests/`: the checks (`.github/workflows/tests.yml` runs them on GitHub after every push)
+- `hermes/live.py`: real readings in, a decision out
+- `train.py`, `fly.py`: training a skill, and seeing how it does
+- `examples/`: settings to make the worlds like yours
+- `SPEC.md`: the exact sizes, numbers and costs
+- `hyperion_engine.py`: where the multiplies go (the same file is in Kepler, Orion and Phaethon)

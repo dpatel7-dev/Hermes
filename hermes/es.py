@@ -1,4 +1,4 @@
-"""Evolution strategies: how Hermes learns, with only forward passes (so only multiplies Hyperion does).
+"""Evolution strategies: how Hermes learns every skill, with only forward passes (so only multiplies Hyperion does).
 
 Each generation: make a crowd of pilots, each one the current pilot nudged at random (in pairs: one
 nudged one way, its twin the opposite way), fly every one of them on the same landers, and move the
@@ -8,7 +8,7 @@ a whole batch of landers.
 """
 import numpy as np
 
-from .lander import Landers
+from .skills import make
 
 
 def ranks(x):
@@ -24,16 +24,17 @@ def ranks(x):
     return r / max(1, len(x) - 1) - 0.5
 
 
-def evaluate(pilot, eng, flat, landers=16, seed=0, wind=0.0, explore=True):
+def evaluate(pilot, eng, flat, landers=16, seed=0, wind=0.0, explore=True, skill='lander'):
     """Mean score of the pilot with these weights, over a batch of landers. explore: moves picked at random
     in proportion to how good they look (the same random numbers for every pilot in a generation, so the
     only difference between them is their weights)."""
     weights = _weights(pilot, flat)
-    env = Landers(landers, seed, wind)
+    env = make(skill, landers, seed, wind)
     dice = np.random.default_rng(seed + 7) if explore else None
     while not env.done.all():
         env.step(pilot.act(eng, env.observe(), weights, dice))
-    return float(env.result().mean()), float(env.landed.mean())
+    rep = env.report()
+    return float(env.result().mean()), float(env.landed.mean()) if hasattr(env, 'landed') else float(list(rep.values())[0])
 
 
 def _weights(pilot, flat):
@@ -45,8 +46,8 @@ def _weights(pilot, flat):
 
 
 class ES:
-    def __init__(self, pilot, pairs=16, sigma=0.06, lr=0.03, seed=0):
-        self.pilot, self.pairs, self.sigma, self.lr = pilot, pairs, sigma, lr
+    def __init__(self, pilot, pairs=16, sigma=0.06, lr=0.03, seed=0, skill='lander'):
+        self.pilot, self.pairs, self.sigma, self.lr, self.skill = pilot, pairs, sigma, lr, skill
         self.rng = np.random.default_rng(seed)
         self.theta = pilot.flat().astype(np.float64)
         self.m = np.zeros_like(self.theta)
@@ -59,7 +60,7 @@ class ES:
         scores, landed = [], []
         for e in eps:
             for sign in (1, -1):
-                s, l = evaluate(self.pilot, eng, self.theta + sign * self.sigma * e, landers, seed, wind)
+                s, l = evaluate(self.pilot, eng, self.theta + sign * self.sigma * e, landers, seed, wind, skill=self.skill)
                 scores.append(s)
                 landed.append(l)
         r = ranks(np.array(scores)).reshape(self.pairs, 2)
