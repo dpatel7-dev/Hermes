@@ -59,16 +59,23 @@ def main(argv=None):
     last, best_path = os.path.join(args.out, args.skill + '-last.npz'), os.path.join(args.out, args.skill + '.npz')
     pilot, start, best = Pilot(sizes(args.skill), seed=args.seed), 0, -np.inf
     es = ES(pilot, args.pairs, args.sigma, args.lr, seed=args.seed, skill=args.skill)
+    resumed = False
     if args.resume:
         src = next((p for p in (last, os.path.join(args.out, 'hermes-%s.npz' % args.skill)) if os.path.exists(p)), None)
         if src:
+            resumed = True
             pilot, extra = Pilot.load(src)
             es = ES(pilot, args.pairs, args.sigma, args.lr, seed=args.seed + extra.get('generation', 0), skill=args.skill)
             if os.path.exists(src + '.es.npz'):
                 es.load_state(np.load(src + '.es.npz'))
             start, best = extra.get('generation', 0), extra.get('best', -np.inf)
             print('carrying on from %s (generation %d)' % (src, start))
-    if start == 0 and not args.blank:
+    if resumed and args.like:
+        # worlds like yours are a new test: the best so far is how it does in them now
+        best, rep = check(pilot, eng, args.skill, wind=args.wind)
+        pilot.save(best_path, {'generation': start, 'best': best, 'backend': args.backend, 'skill': args.skill, 'like': skills.LIKE})
+        print('in worlds like yours it starts at %.1f: %s' % (best, ', '.join('%s %.2f' % kv for kv in rep.items())))
+    if not resumed and not args.blank:
         imitate(pilot, args.skill, seed=args.seed, wind=args.wind)
         es = ES(pilot, args.pairs, args.sigma, args.lr, seed=args.seed, skill=args.skill)
         score, rep = check(pilot, eng, args.skill, wind=args.wind)
