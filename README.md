@@ -11,6 +11,11 @@ learned does better. Each job is a **skill**:
 | `robot` | a robot (or drone) crossing a busy room, round a table, to its goal: stop or one of 8 directions | 10 times a second | straight at the goal |
 | `sorting` | a sorting line: each parcel to bin A, B, chute C, reject it, or a person | every parcel | trust the label; reject if the dent sensor says so |
 | `lander` | landing a little spaceship on a pad (Hermes's first skill) | 20 times a second | a hand-tuned controller |
+| `ev` (new with Nyx) | charging an electric car by the time it leaves: wait, charge slow, charge fast | every 15 minutes | an off-peak timer: full speed from 11 pm to 7 am |
+| `building` (new with Nyx) | an office building's heating and cooling, four zones on one plant, with a charge for the day's highest draw: off, fans, heat or cool, normal or strong | every 5 minutes | a building thermostat: 20.5-23.5 °C while people are in, full power |
+
+The same skills serve a person and a company: one house or one car, or a whole building (and, through the API,
+a fleet of batteries or cars at once: every decision is one row of a batch).
 
 Every skill has a **safety shield**: plain rules, written as code, that always win over Hermes. It can't let a
 home freeze or bake, run the battery below its backup reserve, drive closer than 0.75 m to a person, or send
@@ -114,7 +119,7 @@ another with `--resume`. Every run ends by saying how long the same multiplies w
 
 ## The files
 
-- `hermes/skills.py`: the worlds (home, battery, robot, sorting, lander), their shields and their rules
+- `hermes/skills.py`: the worlds (home, battery, robot, sorting, lander, ev, building), their shields and their rules
 - `hermes/imitate.py`: copying the rule first
 - `hermes/es.py`: evolution strategies (learning with forward passes only)
 - `hermes/policy.py`: the pilot, and its int8 version for Hyperion

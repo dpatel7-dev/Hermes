@@ -420,7 +420,191 @@ class Lander(Landers):
         return np.where((vy < -0.25 - 0.4 * y) & (np.abs(err) < 0.3), 1, turn)
 
 
-SKILLS = {w.NAME: w for w in (Home, Battery, Robot, Sorting, Lander)}
+# ── ev: charging an electric car by the morning, for the least money ─────────────────────────────────
+class EV(World):
+    """From noon to noon: the car comes home in the evening, must be charged enough by the time it leaves in the
+    morning, and the price of power changes through the night. Settings (--like): arrive and leave (hours of the
+    day), need (the share of the battery wanted by then), soc (what it comes home with), cap (kWh), peak (the
+    evening's $/kWh), night (the night's)."""
+    NAME = 'ev'
+    OBS = 12
+    ACTIONS = ('wait', 'charge slow', 'charge fast')
+    STEPS = 96                        # noon to noon, every 15 minutes
+    DT = 0.25
+    KW = np.array([0.0, 3.7, 7.4])
+    EFF = 0.9
+
+    def __init__(self, n, seed=0):
+        super().__init__(n, seed)
+        r = self.rng
+        self.arrive = r.uniform(16.0, 21.0, n)                # hours of the day
+        self.leave = r.uniform(6.0, 9.0, n)
+        self.need = r.uniform(0.6, 0.95, n)
+        self.soc = r.uniform(0.1, 0.5, n)
+        self.cap = r.choice([40.0, 60.0, 77.0, 100.0], n)
+        self.peak = r.uniform(0.3, 0.55, n)                    # 4-9 pm
+        self.night = r.uniform(0.06, 0.14, n)                  # midnight-6 am
+        self._like()
+        h = (12 + np.arange(self.STEPS + 1) * self.DT) % 24    # the hour at each step
+        spike = (r.random((self.STEPS + 1, n)) < 0.03) * r.uniform(0.2, 0.8, (self.STEPS + 1, n))   # a price spike now and then
+        self.price = np.where((h >= 16) & (h < 21), 1, 0)[:, None] * self.peak + np.where((h >= 0) & (h < 6), 1, 0)[:, None] * self.night \
+            + np.where(((h >= 21) | (h < 0)) | ((h >= 6) & (h < 16)), 1, 0)[:, None] * (self.night + self.peak) / 2 + spike
+        self.start = ((self.arrive - 12) % 24 / self.DT).astype(int)
+        self.end = ((self.leave - 12) % 24 / self.DT).astype(int)
+        self.cost = np.zeros(n)
+        self.short = np.zeros(n)
+
+    def plugged(self, t=None):
+        t = self.t if t is None else t
+        return (t >= self.start) & (t < self.end)
+
+    def slack(self):
+        """Hours to spare: time left before leaving, less the time full speed needs to get to `need`."""
+        left = np.maximum(self.end - self.t, 0) * self.DT
+        want = np.maximum(self.need - self.soc, 0) * self.cap / (self.KW[2] * self.EFF)
+        return left - want
+
+    def observe(self):
+        t, n = self.t, self.n
+        ahead = self.price[t:t + 8].mean(0)
+        cheapest = np.array([self.price[t:max(t + 1, e), i].min() for i, e in enumerate(self.end)])
+        hh = (12 + t * self.DT) / 24 * 2 * np.pi
+        return np.stack([self.soc, self.need, np.maximum(self.end - t, 0) * self.DT / 18, np.clip(self.slack(), -2, 12) / 6,
+                         self.price[t] / 0.5, ahead / 0.5, cheapest / 0.5, self.plugged() * 1.0, np.full(n, np.sin(hh)),
+                         np.full(n, np.cos(hh)), self.cap / 100, np.ones(n)], 1).astype(np.float32)
+
+    def safe(self, act):
+        act = np.where(~self.plugged(), 0, act)
+        act = np.where(self.plugged() & (self.slack() < self.DT), 2, act)      # only just enough time: full speed, now
+        act = np.where(self.soc >= 0.999, 0, act)
+        return act
+
+    def _step(self, act):
+        t, live = self.t, ~self.done
+        kwh = np.minimum(self.KW[act] * self.DT * self.EFF, (1 - self.soc) * self.cap) * live
+        self.soc = self.soc + kwh / self.cap
+        spend = kwh / self.EFF * self.price[t]
+        self.cost += spend
+        self.score -= spend
+        leaving = (t + 1 == self.end) & live
+        miss = np.maximum(self.need - self.soc, 0) * self.cap * leaving
+        self.short += miss
+        self.score -= 1.5 * miss                                    # a kWh short in the morning costs $1.50 (and a late start)
+
+    def report(self):
+        return {'cost $': float(self.cost.mean()), 'short at leaving kWh': float(self.short.mean())}
+
+    @staticmethod
+    def rule(obs, env):
+        """The usual: an off-peak timer (full speed from 11 pm to 7 am), with the shield topping up if that's not enough."""
+        h = (12 + env.t * env.DT) % 24
+        return np.where(env.plugged() & ((h >= 23) | (h < 7)), 2, 0)
+
+
+# ── building: an office building's heating and cooling, zone by zone ──────────────────────────────────
+class Building(World):
+    """An office's four zones (the sunny side, the shady side, the meeting rooms, the open plan) on one plant: a
+    weekday, every 5 minutes. People come in around 8 and leave around 6. Power is dearer in the afternoon, and
+    the day's highest draw costs extra (a demand charge), so pre-cooling or pre-heating can pay. Settings (--like):
+    mean_out, swing, size (kW of the plant), people (how full it gets, 0-1), peak ($/kWh), demand ($ per kW of the
+    day's highest draw)."""
+    NAME = 'building'
+    OBS = 14
+    ACTIONS = ('off', 'fans only', 'heat', 'heat strong', 'cool', 'cool strong')
+    STEPS = 288
+    DT = 5 / 60
+    MODE = np.array([0, 0, 1, 1, -1, -1])
+    LEVEL = np.array([0.0, 0.08, 0.5, 1.0, 0.5, 1.0])         # share of the plant's size it draws
+    COP = 3.2
+    ZONES = 4
+    SUN = np.array([1.0, 0.2, 0.4, 0.6])                        # how much of the sun each zone catches
+    CROWD = np.array([0.6, 0.6, 1.6, 1.0])                      # people heat
+    LOW, HIGH = 20.5, 23.5
+
+    def __init__(self, n, seed=0):
+        super().__init__(n, seed)
+        r = self.rng
+        self.mean_out = r.uniform(-6, 32, n)
+        self.swing = r.uniform(3, 9, n)
+        self.size = r.uniform(40, 200, n)                       # kW electric
+        self.people = r.uniform(0.5, 1.0, n)
+        self.peak = r.uniform(0.18, 0.4, n)
+        self.demand = r.uniform(0.3, 1.2, n)                    # $ per kW of the day's highest draw
+        self.cloud = r.uniform(0.2, 1.0, n)
+        self._like()
+        self.tau = r.uniform(10, 30, (n, self.ZONES))           # hours (insulation)
+        self.cap = self.size[:, None] * r.uniform(0.25, 0.4, (n, self.ZONES))   # kWh of heat a degree
+        self.T = (np.clip(self.mean_out, 14, 28) + r.uniform(-1.5, 1.5, n))[:, None] + r.uniform(-1, 1, (n, self.ZONES))
+        self.cost = np.zeros(n)
+        self.peak_kw = np.zeros(n)
+        self.off = np.zeros(n)
+
+    def hour(self, t=None):
+        return (self.t if t is None else t) * self.DT
+
+    def outside(self, t=None):
+        return self.mean_out + self.swing * np.sin((self.hour(t) / 24 - 0.375) * 2 * np.pi)
+
+    def occupancy(self, t=None):
+        h = self.hour(t)
+        return self.people * np.clip(np.minimum((h - 7.5) / 1.0, (18.5 - h) / 1.0), 0, 1)
+
+    def price(self, t=None):
+        h = self.hour(t)
+        return np.where((h >= 13) & (h < 19), self.peak, 0.11) * np.ones(self.n)
+
+    def observe(self):
+        n, t = self.n, self.t
+        occ = self.occupancy()
+        too_cold = np.maximum(self.LOW - self.T, 0).max(1)
+        too_hot = np.maximum(self.T - self.HIGH, 0).max(1)
+        soon = self.occupancy(t + 18)                            # in 1.5 hours
+        ahead = np.mean([self.price(t + k) for k in range(0, 36, 6)], 0)
+        hh = self.hour() / 24 * 2 * np.pi
+        return np.stack([self.T.mean(1) / 30, self.outside() / 30, too_cold / 5, too_hot / 5, occ, soon, self.price() / 0.4, ahead / 0.4,
+                         self.peak_kw / self.size, np.full(n, np.sin(hh)), np.full(n, np.cos(hh)),
+                         (self.T.max(1) - self.T.min(1)) / 5, self.demand, np.ones(n)], 1).astype(np.float32)
+
+    def safe(self, act):
+        act = np.where(self.T.min(1) < 12, 3, act)                                # never let it freeze
+        act = np.where(self.T.max(1) > 32, 5, act)                                # or bake
+        return act
+
+    def _step(self, act):
+        live = ~self.done
+        h = self.hour()
+        sun = np.maximum(0, np.sin((h - 6) / 12 * np.pi)) * (1 - 0.7 * self.cloud) * self.size * 0.25
+        occ = self.occupancy()
+        kw = self.LEVEL[act] * self.size
+        q = (self.MODE[act] * kw * self.COP)[:, None] / self.ZONES
+        mix = (act >= 1)[:, None] * 0.15 * (self.T.mean(1, keepdims=True) - self.T)           # fans even the zones out
+        gain = sun[:, None] * self.SUN / self.ZONES + (occ * self.size * 0.08)[:, None] * self.CROWD / self.ZONES
+        self.T = self.T + live[:, None] * self.DT * (-(self.T - self.outside()[:, None]) / self.tau + (q + gain) / self.cap) + mix * live[:, None]
+        spend = kw * self.DT * self.price() * live
+        self.peak_kw = np.maximum(self.peak_kw, kw * live)
+        off = (occ * (np.maximum(self.LOW - self.T, 0) + np.maximum(self.T - self.HIGH, 0)).mean(1)) * self.DT * live
+        self.cost += spend
+        self.off += off
+        self.score -= spend + 0.05 * self.size * off              # discomfort, in proportion to the building
+        if self.t + 1 >= self.STEPS:
+            self.score -= self.peak_kw * self.demand
+            self.cost += self.peak_kw * self.demand
+
+    def report(self):
+        return {'cost $': float(self.cost.mean()), 'highest draw kW': float(self.peak_kw.mean()),
+                'uncomfortable degree-hours': float(self.off.mean())}
+
+    @staticmethod
+    def rule(obs, env):
+        """An ordinary building thermostat: 20.5-23.5 while people are in (from 7), 16-28 otherwise, full power."""
+        h = env.hour()
+        on = (h >= 7) & (h < 18.5)
+        lo, hi = np.where(on, 20.5, 16.0), np.where(on, 23.5, 28.0)
+        T = env.T.mean(1)
+        return np.where(T < lo - 1, 3, np.where(T < lo, 2, np.where(T > hi + 1, 5, np.where(T > hi, 4, np.where(on, 1, 0)))))
+
+
+SKILLS = {w.NAME: w for w in (Home, Battery, Robot, Sorting, Lander, EV, Building)}
 
 LIKE = {}
 
